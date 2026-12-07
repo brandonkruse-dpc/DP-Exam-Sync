@@ -16,6 +16,17 @@ export default function TimerCard({ timer, onUpdate, onDelete, isReadOnly, isDar
   const [editHours, setEditHours] = useState(h);
   const [editMinutes, setEditMinutes] = useState(m);
   const [editSeconds, setEditSeconds] = useState(s);
+  const displayName = timer.name.replace(/(\S{12})(?=\S)/g, '$1\u00ad');
+  const nameSize = timer.name.length > 32 ? 'text-base' : 'text-xl';
+
+  const beginEdit = () => {
+    if (isReadOnly) return;
+    setEditName(timer.name);
+    setEditHours(Math.floor(timer.initialSeconds / 3600));
+    setEditMinutes(Math.floor((timer.initialSeconds % 3600) / 60));
+    setEditSeconds(timer.initialSeconds % 60);
+    setIsEditing(true);
+  };
 
   const formatTime = (totalSeconds) => {
     const hours = Math.floor(totalSeconds / 3600);
@@ -41,7 +52,7 @@ export default function TimerCard({ timer, onUpdate, onDelete, isReadOnly, isDar
   const progress = (timer.remainingSeconds / timer.initialSeconds) * 100;
 
   return html`
-    <div className=${`relative p-6 rounded-3xl border-2 transition-all duration-300 flex flex-col h-full ${timer.isRunning ? 'border-indigo-500 ring-4 ring-indigo-500/10 scale-[1.02]' : isDarkMode ? 'bg-slate-800/80 border-slate-700' : 'bg-white border-slate-200 shadow-lg'}`}>
+    <div className=${`relative min-w-0 p-6 rounded-3xl border-2 transition-all duration-300 flex flex-col h-full ${timer.isRunning ? 'border-indigo-500 ring-4 ring-indigo-500/10 scale-[1.02]' : isDarkMode ? 'bg-slate-800/80 border-slate-700' : 'bg-white border-slate-200 shadow-lg'}`}>
       ${!isReadOnly && html`
         <button onClick=${() => onDelete(timer.id)} className="absolute top-4 right-4 text-slate-400 hover:text-rose-500 transition-colors z-10" title="Delete Timer">
            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>
@@ -78,21 +89,38 @@ export default function TimerCard({ timer, onUpdate, onDelete, isReadOnly, isDar
       ` : html`
         <div className="flex flex-col h-full">
           <div className="mb-4">
-            <h3 className=${`font-black text-lg truncate pr-6 ${isDarkMode ? 'text-slate-100' : 'text-slate-800'}`}>${timer.name}</h3>
+            <h3 className="min-w-0 pr-6">
+              <button
+                type="button"
+                disabled=${isReadOnly}
+                onClick=${beginEdit}
+                className=${`w-full text-left font-black ${nameSize} whitespace-normal break-words cursor-pointer disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 ${isDarkMode ? 'text-slate-100' : 'text-slate-800'}`}
+                style=${{ hyphens: 'auto', overflowWrap: 'anywhere' }}
+                aria-label=${`Edit exam name and duration: ${timer.name}`}
+              >${displayName}</button>
+            </h3>
             <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Initial: ${formatTime(timer.initialSeconds)}</p>
           </div>
           
-          <div className=${`mb-6 p-4 rounded-2xl flex items-center justify-center transition-colors duration-300 ${isDarkMode ? 'bg-black' : 'bg-white border border-slate-200'}`}>
-            <div className=${`text-6xl font-mono-custom font-black tracking-tighter tabular-nums ${isDarkMode ? 'text-white' : 'text-black'}`}>
-              ${formatTime(timer.remainingSeconds)}
+          <div className="mt-auto">
+            <button
+              type="button"
+              disabled=${isReadOnly}
+              onClick=${beginEdit}
+              className=${`mb-6 h-24 w-full shrink-0 p-4 rounded-2xl flex items-center justify-center transition-colors duration-300 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 ${isDarkMode ? 'bg-black' : 'bg-white border border-slate-200'}`}
+              aria-label=${`Edit exam name and duration: ${timer.name}`}
+            >
+              <span className=${`text-6xl font-mono-custom font-black tracking-tighter tabular-nums ${isDarkMode ? 'text-white' : 'text-black'}`}>
+                ${formatTime(timer.remainingSeconds)}
+              </span>
+            </button>
+
+            <div className=${`w-full h-5 rounded-full overflow-hidden mb-8 border-[3px] ${isDarkMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-100 border-slate-300'}`}>
+              <div className=${`h-full transition-all duration-1000 linear ${timer.remainingSeconds < 60 ? 'bg-rose-500' : 'bg-indigo-500'}`} style=${{ width: `${progress}%` }}></div>
             </div>
           </div>
           
-          <div className=${`w-full h-5 rounded-full overflow-hidden mb-8 border-[3px] ${isDarkMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-100 border-slate-300'}`}>
-            <div className=${`h-full transition-all duration-1000 linear ${timer.remainingSeconds < 60 ? 'bg-rose-500' : 'bg-indigo-500'}`} style=${{ width: `${progress}%` }}></div>
-          </div>
-          
-          <div className="flex gap-2 mt-auto">
+          <div className="flex gap-2">
             <button 
               disabled=${isReadOnly}
               onClick=${() => onUpdate(timer.id, { isRunning: !timer.isRunning })}
@@ -109,7 +137,7 @@ export default function TimerCard({ timer, onUpdate, onDelete, isReadOnly, isDar
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
             </button>
             ${!isReadOnly && html`
-              <button onClick=${() => setIsEditing(true)} className=${`px-5 py-4 rounded-2xl font-bold transition-all ${isDarkMode ? 'bg-slate-700 text-slate-300 hover:text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`} title="Settings">
+              <button onClick=${beginEdit} className=${`px-5 py-4 rounded-2xl font-bold transition-all ${isDarkMode ? 'bg-slate-700 text-slate-300 hover:text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`} title="Edit exam name and duration" aria-label="Edit exam name and duration">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
               </button>
             `}

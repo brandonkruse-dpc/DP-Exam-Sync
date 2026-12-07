@@ -333,7 +333,7 @@ export default function App() {
   const timeString = currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
   return html`
-    <div className=${`min-h-screen transition-all duration-500 flex flex-col p-4 md:p-8 ${isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
+    <div className=${`min-h-screen w-full overflow-x-clip transition-all duration-500 flex flex-col p-4 md:p-8 ${isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
       <header className="max-w-7xl mx-auto w-full mb-10">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative">
           <div className="flex items-center gap-4">
@@ -372,7 +372,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto w-full flex-1">
+      <main className="max-w-7xl mx-auto w-full min-w-0 flex-1">
         ${timers.length === 0 ? html`
           <div className="h-64 border-4 border-dashed border-slate-200 dark:border-slate-800 rounded-3xl flex flex-col items-center justify-center text-slate-400">
             <svg className="w-16 h-16 mb-4 opacity-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
@@ -380,7 +380,7 @@ export default function App() {
             <p className="text-sm">Configure sequences on the Parent authority to begin synchronization.</p>
           </div>
         ` : html`
-          <div className="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid min-w-0 items-stretch gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             ${timers.map(timer => html`
               <${TimerCard} 
                 key=${timer.id} 
