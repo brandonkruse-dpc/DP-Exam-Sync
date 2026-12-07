@@ -180,9 +180,9 @@ export default function App() {
     };
   }, []);
 
-  // Primary Timer Engine (Parent/Standalone only)
+  // Run locally for the parent, standalone nodes, and disconnected children.
   useEffect(() => {
-    if (role === 'child') return;
+    if (role === 'child' && connectionStatus === 'connected') return;
     const interval = setInterval(() => {
       setTimers(prev => prev.map(t => {
         if (t.isRunning && t.remainingSeconds > 0) {
@@ -194,7 +194,7 @@ export default function App() {
       }));
     }, 1000);
     return () => clearInterval(interval);
-  }, [role]);
+  }, [role, connectionStatus]);
 
   // Join sequence for Child nodes
   const connectToParent = (forcedId) => {
@@ -399,7 +399,7 @@ export default function App() {
               <div className="flex items-center gap-6">
                 <div className="flex flex-col items-end">
                    <span className="text-sm font-black text-indigo-500 uppercase tracking-widest">${role === 'child' ? 'Child Node Synced' : 'Cluster Authority (Parent)'}</span>
-                   ${role === 'child' && connectionStatus === 'reconnecting' && html`<span className="text-[10px] text-amber-500 font-bold animate-pulse">Searching for Parent...</span>`}
+                   ${role === 'child' && connectionStatus === 'reconnecting' && html`<span className="text-[10px] text-amber-500 font-bold animate-pulse">Awaiting Parent Reconnection...</span>`}
                 </div>
                 <button onClick=${disconnectAll} className="px-4 py-2 bg-rose-500/10 text-rose-500 rounded-xl font-bold text-xs hover:bg-rose-500 hover:text-white transition-all">Terminate Sync</button>
               </div>
