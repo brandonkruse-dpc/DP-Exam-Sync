@@ -9,6 +9,24 @@ const MAX_CHILDREN = 4;
 const DEFAULT_TIMER_SECONDS = 300; // Updated to 5 minutes
 const RECONNECT_INTERVAL = 5000; 
 
+const applyTimerAction = (timers, action) => {
+  switch (action?.type) {
+    case 'ADD_TIMER':
+      if (timers.length >= MAX_TIMERS || timers.some(timer => timer.id === action.timer.id)) return timers;
+      return [...timers, action.timer];
+    case 'UPDATE_TIMER':
+      return timers.map(timer => timer.id === action.id ? { ...timer, ...action.updates } : timer);
+    case 'DELETE_TIMER':
+      return timers.filter(timer => timer.id !== action.id);
+    case 'START_ALL':
+      return timers.map(timer => ({ ...timer, isRunning: true }));
+    case 'PAUSE_ALL':
+      return timers.map(timer => ({ ...timer, isRunning: false }));
+    default:
+      return timers;
+  }
+};
+
 export default function App() {
   const [timers, setTimers] = useState([]);
   const [role, setRole] = useState('standalone'); // 'standalone', 'parent', 'child'
@@ -157,6 +175,12 @@ export default function App() {
         console.log(`[Cluster] Child node joined: ${conn.peer}`);
       });
 
+      conn.on('data', (data) => {
+        if (data?.type === 'CHILD_ACTION') {
+          setTimers(prev => applyTimerAction(prev, data.payload));
+        }
+      });
+
       const handleCleanup = () => {
         console.log(`[Cluster] Node connection terminated: ${conn.peer}`);
         connectionsRef.current = connectionsRef.current.filter(c => c.peer !== conn.peer);
@@ -180,9 +204,9 @@ export default function App() {
     };
   }, []);
 
-  // Primary Timer Engine (Parent/Standalone only)
+  // Run locally for the parent, standalone nodes, and disconnected children.
   useEffect(() => {
-    if (role === 'child') return;
+    if (role === 'child' && connectionStatus === 'connected') return;
     const interval = setInterval(() => {
       setTimers(prev => prev.map(t => {
         if (t.isRunning && t.remainingSeconds > 0) {
@@ -194,7 +218,7 @@ export default function App() {
       }));
     }, 1000);
     return () => clearInterval(interval);
-  }, [role]);
+  }, [role, connectionStatus]);
 
   // Join sequence for Child nodes
   const connectToParent = (forcedId) => {
@@ -283,6 +307,17 @@ export default function App() {
     setConnectedPeersCount(0);
   };
 
+  const dispatchTimerAction = (action) => {
+    if (roleRef.current === 'child') {
+      const parentConnection = connectionsRef.current.find(conn => conn.open);
+      if (parentConnection) {
+        parentConnection.send({ type: 'CHILD_ACTION', payload: action });
+        return;
+      }
+    }
+    setTimers(prev => applyTimerAction(prev, action));
+  };
+
   const addTimer = () => {
     if (timers.length >= MAX_TIMERS) return;
     const newTimer = {
@@ -292,13 +327,13 @@ export default function App() {
       remainingSeconds: DEFAULT_TIMER_SECONDS,
       isRunning: false
     };
-    setTimers([...timers, newTimer]);
+    dispatchTimerAction({ type: 'ADD_TIMER', timer: newTimer });
   };
 
   const timeString = currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
   return html`
-    <div className=${`min-h-screen transition-all duration-500 flex flex-col p-4 md:p-8 ${isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
+    <div className=${`min-h-screen w-full overflow-x-clip transition-all duration-500 flex flex-col p-4 md:p-8 ${isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
       <header className="max-w-7xl mx-auto w-full mb-10">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative">
           <div className="flex items-center gap-4">
@@ -328,16 +363,16 @@ export default function App() {
             <button onClick=${() => setIsDarkMode(!isDarkMode)} className=${`p-3 rounded-xl border transition-all ${isDarkMode ? 'bg-slate-800 border-slate-700 text-amber-400' : 'bg-white border-slate-200 text-slate-600'}`}>
               ${isDarkMode ? '☀️' : '🌙'}
             </button>
-            ${role !== 'child' && html`
-              <button onClick=${addTimer} className="px-5 py-3 bg-emerald-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-emerald-500/20 active:scale-95 transition-all">Add Timer</button>
-              <button onClick=${() => setTimers(timers.map(t => ({...t, isRunning: true})))} className="px-5 py-3 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-500/20 active:scale-95 transition-all">Start All</button>
-              <button onClick=${() => setTimers(timers.map(t => ({...t, isRunning: false})))} className=${`px-5 py-3 rounded-xl font-bold text-sm transition-all ${isDarkMode ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'}`}>Pause All</button>
+            ${html`
+              <button disabled=${role === 'child' && connectionStatus !== 'connected'} onClick=${addTimer} className="px-5 py-3 bg-emerald-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-emerald-500/20 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed">Add Timer</button>
+              <button disabled=${role === 'child' && connectionStatus !== 'connected'} onClick=${() => dispatchTimerAction({ type: 'START_ALL' })} className="px-5 py-3 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-500/20 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed">Start All</button>
+              <button disabled=${role === 'child' && connectionStatus !== 'connected'} onClick=${() => dispatchTimerAction({ type: 'PAUSE_ALL' })} className=${`px-5 py-3 rounded-xl font-bold text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed ${isDarkMode ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'}`}>Pause All</button>
             `}
           </div>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto w-full flex-1">
+      <main className="max-w-7xl mx-auto w-full min-w-0 flex-1">
         ${timers.length === 0 ? html`
           <div className="h-64 border-4 border-dashed border-slate-200 dark:border-slate-800 rounded-3xl flex flex-col items-center justify-center text-slate-400">
             <svg className="w-16 h-16 mb-4 opacity-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
@@ -345,15 +380,15 @@ export default function App() {
             <p className="text-sm">Configure sequences on the Parent authority to begin synchronization.</p>
           </div>
         ` : html`
-          <div className="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid min-w-0 items-stretch gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             ${timers.map(timer => html`
               <${TimerCard} 
                 key=${timer.id} 
                 timer=${timer} 
                 isDarkMode=${isDarkMode} 
-                isReadOnly=${role === 'child'}
-                onUpdate=${(id, updates) => setTimers(timers.map(t => t.id === id ? {...t, ...updates} : t))}
-                onDelete=${(id) => setTimers(timers.filter(t => t.id !== id))}
+                isReadOnly=${role === 'child' && connectionStatus !== 'connected'}
+                onUpdate=${(id, updates) => dispatchTimerAction({ type: 'UPDATE_TIMER', id, updates })}
+                onDelete=${(id) => dispatchTimerAction({ type: 'DELETE_TIMER', id })}
               />
             `)}
           </div>
@@ -399,7 +434,7 @@ export default function App() {
               <div className="flex items-center gap-6">
                 <div className="flex flex-col items-end">
                    <span className="text-sm font-black text-indigo-500 uppercase tracking-widest">${role === 'child' ? 'Child Node Synced' : 'Cluster Authority (Parent)'}</span>
-                   ${role === 'child' && connectionStatus === 'reconnecting' && html`<span className="text-[10px] text-amber-500 font-bold animate-pulse">Searching for Parent...</span>`}
+                   ${role === 'child' && connectionStatus === 'reconnecting' && html`<span className="text-[10px] text-amber-500 font-bold animate-pulse">Awaiting Parent Reconnection...</span>`}
                 </div>
                 <button onClick=${disconnectAll} className="px-4 py-2 bg-rose-500/10 text-rose-500 rounded-xl font-bold text-xs hover:bg-rose-500 hover:text-white transition-all">Terminate Sync</button>
               </div>
