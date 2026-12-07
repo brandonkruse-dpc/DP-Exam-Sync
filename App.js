@@ -9,6 +9,24 @@ const MAX_CHILDREN = 4;
 const DEFAULT_TIMER_SECONDS = 300; // Updated to 5 minutes
 const RECONNECT_INTERVAL = 5000; 
 
+const applyTimerAction = (timers, action) => {
+  switch (action?.type) {
+    case 'ADD_TIMER':
+      if (timers.length >= MAX_TIMERS || timers.some(timer => timer.id === action.timer.id)) return timers;
+      return [...timers, action.timer];
+    case 'UPDATE_TIMER':
+      return timers.map(timer => timer.id === action.id ? { ...timer, ...action.updates } : timer);
+    case 'DELETE_TIMER':
+      return timers.filter(timer => timer.id !== action.id);
+    case 'START_ALL':
+      return timers.map(timer => ({ ...timer, isRunning: true }));
+    case 'PAUSE_ALL':
+      return timers.map(timer => ({ ...timer, isRunning: false }));
+    default:
+      return timers;
+  }
+};
+
 export default function App() {
   const [timers, setTimers] = useState([]);
   const [role, setRole] = useState('standalone'); // 'standalone', 'parent', 'child'
@@ -157,6 +175,12 @@ export default function App() {
         console.log(`[Cluster] Child node joined: ${conn.peer}`);
       });
 
+      conn.on('data', (data) => {
+        if (data?.type === 'CHILD_ACTION') {
+          setTimers(prev => applyTimerAction(prev, data.payload));
+        }
+      });
+
       const handleCleanup = () => {
         console.log(`[Cluster] Node connection terminated: ${conn.peer}`);
         connectionsRef.current = connectionsRef.current.filter(c => c.peer !== conn.peer);
@@ -283,6 +307,17 @@ export default function App() {
     setConnectedPeersCount(0);
   };
 
+  const dispatchTimerAction = (action) => {
+    if (roleRef.current === 'child') {
+      const parentConnection = connectionsRef.current.find(conn => conn.open);
+      if (parentConnection) {
+        parentConnection.send({ type: 'CHILD_ACTION', payload: action });
+        return;
+      }
+    }
+    setTimers(prev => applyTimerAction(prev, action));
+  };
+
   const addTimer = () => {
     if (timers.length >= MAX_TIMERS) return;
     const newTimer = {
@@ -292,7 +327,7 @@ export default function App() {
       remainingSeconds: DEFAULT_TIMER_SECONDS,
       isRunning: false
     };
-    setTimers([...timers, newTimer]);
+    dispatchTimerAction({ type: 'ADD_TIMER', timer: newTimer });
   };
 
   const timeString = currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -328,10 +363,10 @@ export default function App() {
             <button onClick=${() => setIsDarkMode(!isDarkMode)} className=${`p-3 rounded-xl border transition-all ${isDarkMode ? 'bg-slate-800 border-slate-700 text-amber-400' : 'bg-white border-slate-200 text-slate-600'}`}>
               ${isDarkMode ? '☀️' : '🌙'}
             </button>
-            ${role !== 'child' && html`
-              <button onClick=${addTimer} className="px-5 py-3 bg-emerald-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-emerald-500/20 active:scale-95 transition-all">Add Timer</button>
-              <button onClick=${() => setTimers(timers.map(t => ({...t, isRunning: true})))} className="px-5 py-3 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-500/20 active:scale-95 transition-all">Start All</button>
-              <button onClick=${() => setTimers(timers.map(t => ({...t, isRunning: false})))} className=${`px-5 py-3 rounded-xl font-bold text-sm transition-all ${isDarkMode ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'}`}>Pause All</button>
+            ${html`
+              <button disabled=${role === 'child' && connectionStatus !== 'connected'} onClick=${addTimer} className="px-5 py-3 bg-emerald-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-emerald-500/20 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed">Add Timer</button>
+              <button disabled=${role === 'child' && connectionStatus !== 'connected'} onClick=${() => dispatchTimerAction({ type: 'START_ALL' })} className="px-5 py-3 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-500/20 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed">Start All</button>
+              <button disabled=${role === 'child' && connectionStatus !== 'connected'} onClick=${() => dispatchTimerAction({ type: 'PAUSE_ALL' })} className=${`px-5 py-3 rounded-xl font-bold text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed ${isDarkMode ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'}`}>Pause All</button>
             `}
           </div>
         </div>
@@ -351,9 +386,9 @@ export default function App() {
                 key=${timer.id} 
                 timer=${timer} 
                 isDarkMode=${isDarkMode} 
-                isReadOnly=${role === 'child'}
-                onUpdate=${(id, updates) => setTimers(timers.map(t => t.id === id ? {...t, ...updates} : t))}
-                onDelete=${(id) => setTimers(timers.filter(t => t.id !== id))}
+                isReadOnly=${role === 'child' && connectionStatus !== 'connected'}
+                onUpdate=${(id, updates) => dispatchTimerAction({ type: 'UPDATE_TIMER', id, updates })}
+                onDelete=${(id) => dispatchTimerAction({ type: 'DELETE_TIMER', id })}
               />
             `)}
           </div>
