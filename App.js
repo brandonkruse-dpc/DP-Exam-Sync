@@ -8,6 +8,15 @@ const MAX_TIMERS = 12;
 const MAX_CHILDREN = 4;
 const DEFAULT_TIMER_SECONDS = 300; // Updated to 5 minutes
 const RECONNECT_INTERVAL = 5000; 
+const startAlignedSecondInterval = (callback) => {
+  let timeoutId;
+  const tick = () => {
+    callback();
+    timeoutId = window.setTimeout(tick, 1000 - (Date.now() % 1000));
+  };
+  timeoutId = window.setTimeout(tick, 1000 - (Date.now() % 1000));
+  return () => window.clearTimeout(timeoutId);
+};
 
 const applyTimerAction = (timers, action) => {
   switch (action?.type) {
@@ -43,6 +52,7 @@ export default function App() {
 
   const peerRef = useRef(null);
   const connectionsRef = useRef([]); 
+  const pendingConnectionsRef = useRef(new Set());
   const timersRef = useRef(timers);
   const reconnectTimeoutRef = useRef(null);
   const roleRef = useRef(role);
@@ -52,8 +62,7 @@ export default function App() {
 
   // Clock Update
   useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
-    return () => clearInterval(timer);
+    return startAlignedSecondInterval(() => setCurrentTime(new Date()));
   }, []);
 
   useEffect(() => {
@@ -154,20 +163,22 @@ export default function App() {
 
     // Parent Logic: Accept cluster connections
     peer.on('connection', (conn) => {
-      const activeConns = connectionsRef.current.filter(c => c.open);
-      if (activeConns.length >= MAX_CHILDREN) {
+      const activeConns = connectionsRef.current.filter(c => c.open).length;
+      if (activeConns + pendingConnectionsRef.current.size >= MAX_CHILDREN) {
         conn.on('open', () => {
-          conn.send({ type: 'ERROR', message: 'Parent cluster capacity reached.' });
+          conn.send({ type: 'CAPACITY_REACHED' });
           setTimeout(() => conn.close(), 1000);
         });
         return;
       }
 
+      pendingConnectionsRef.current.add(conn);
       setRole('parent');
       setConnectionStatus('connected');
       
       conn.on('open', () => {
-        if (!connectionsRef.current.find(c => c.peer === conn.peer)) {
+        pendingConnectionsRef.current.delete(conn);
+        if (!connectionsRef.current.includes(conn)) {
           connectionsRef.current.push(conn);
         }
         setConnectedPeersCount(connectionsRef.current.filter(c => c.open).length);
@@ -183,7 +194,8 @@ export default function App() {
 
       const handleCleanup = () => {
         console.log(`[Cluster] Node connection terminated: ${conn.peer}`);
-        connectionsRef.current = connectionsRef.current.filter(c => c.peer !== conn.peer);
+        pendingConnectionsRef.current.delete(conn);
+        connectionsRef.current = connectionsRef.current.filter(c => c !== conn);
         const remaining = connectionsRef.current.filter(c => c.open).length;
         setConnectedPeersCount(remaining);
         if (remaining === 0 && roleRef.current === 'parent') {
@@ -207,7 +219,7 @@ export default function App() {
   // Run locally for the parent, standalone nodes, and disconnected children.
   useEffect(() => {
     if (role === 'child' && connectionStatus === 'connected') return;
-    const interval = setInterval(() => {
+    return startAlignedSecondInterval(() => {
       setTimers(prev => prev.map(t => {
         if (t.isRunning && t.remainingSeconds > 0) {
           return { ...t, remainingSeconds: t.remainingSeconds - 1 };
@@ -216,9 +228,17 @@ export default function App() {
         }
         return t;
       }));
-    }, 1000);
-    return () => clearInterval(interval);
+    });
   }, [role, connectionStatus]);
+
+  const scheduleReconnect = (target) => {
+    if (reconnectTimeoutRef.current) return;
+    setConnectionStatus('reconnecting');
+    reconnectTimeoutRef.current = setTimeout(() => {
+      reconnectTimeoutRef.current = null;
+      connectToParent(target);
+    }, RECONNECT_INTERVAL);
+  };
 
   // Join sequence for Child nodes
   const connectToParent = (forcedId) => {
@@ -254,6 +274,9 @@ export default function App() {
     conn.on('data', (data) => {
       if (data.type === 'SYNC_STATE') {
         setTimers(data.payload.timers);
+      } else if (data.type === 'CAPACITY_REACHED') {
+        console.warn('[Cluster] Parent is at capacity. Retrying for an available slot...');
+        scheduleReconnect(target);
       } else if (data.type === 'ERROR') {
         alert(data.message);
         disconnectAll();
@@ -268,9 +291,7 @@ export default function App() {
       if (roleRef.current === 'child') {
         if (shouldReconnectRef.current) {
           console.warn('[Cluster] Parent link lost unintentionally. Attempting auto-rejoin...');
-          setConnectionStatus('reconnecting');
-          if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-          reconnectTimeoutRef.current = setTimeout(() => connectToParent(target), RECONNECT_INTERVAL);
+          scheduleReconnect(target);
         } else {
           console.log('[Cluster] Connection terminated by user or parent. Auto-rejoin disabled.');
           setRole('standalone');
@@ -289,7 +310,10 @@ export default function App() {
   const disconnectAll = () => {
     console.log('[Cluster] Terminating all network connections.');
     shouldReconnectRef.current = false; // Disable auto-rejoin on manual disconnect
-    if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
     
     // If we are a parent, signal to all children that they should not reconnect
     if (role === 'parent') {
@@ -423,11 +447,11 @@ export default function App() {
                   className=${`flex-1 lg:w-48 border rounded-xl px-4 py-2 text-sm focus:ring-2 focus:ring-indigo-500 outline-none font-mono ${isDarkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-slate-50 border-slate-200'}`} 
                 />
                 <button 
-                  disabled=${!isServerConnected}
+                  disabled=${!isServerConnected || connectionStatus === 'connecting' || connectionStatus === 'reconnecting'}
                   onClick=${() => connectToParent()} 
                   className="bg-indigo-600 text-white px-8 py-2 rounded-xl font-bold text-sm hover:bg-indigo-500 transition-all shadow-lg shadow-indigo-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Join Parent
+                  ${connectionStatus === 'reconnecting' ? 'Retrying...' : 'Join Parent'}
                 </button>
               </div>
             ` : html`
