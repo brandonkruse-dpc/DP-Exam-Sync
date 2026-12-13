@@ -42,6 +42,7 @@ export default function App() {
   const [peerId, setPeerId] = useState('');
   const [targetId, setTargetId] = useState('');
   const [connectedPeersCount, setConnectedPeersCount] = useState(0);
+  const [pendingApprovals, setPendingApprovals] = useState([]);
   const [connectionStatus, setConnectionStatus] = useState('disconnected');
   const [isServerConnected, setIsServerConnected] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -55,6 +56,8 @@ export default function App() {
   const pendingConnectionsRef = useRef(new Set());
   const timersRef = useRef(timers);
   const reconnectTimeoutRef = useRef(null);
+  const lastSyncAtRef = useRef(0);
+  const connectToParentRef = useRef(null);
   const roleRef = useRef(role);
   const targetIdRef = useRef(targetId);
   const isInitializingRef = useRef(false);
@@ -70,6 +73,11 @@ export default function App() {
     targetIdRef.current = targetId;
   }, [role, targetId]);
 
+  const removePendingApproval = (conn) => {
+    pendingApprovalsRef.current = pendingApprovalsRef.current.filter(request => request.connection !== conn);
+    setPendingApprovals(pendingApprovalsRef.current);
+  };
+
   // Sync timers and broadcast
   useEffect(() => {
     timersRef.current = timers;
@@ -80,10 +88,14 @@ export default function App() {
     }
     localStorage.setItem('theme', isDarkMode ? 'dark' : 'light');
     
-    // Parent broadcasts to all children
-    if (role === 'parent' && connectionsRef.current.length > 0) {
+    // Keep pending children read-only but current while awaiting approval.
+    if (role === 'parent') {
       const message = { type: 'SYNC_STATE', payload: { timers } };
-      connectionsRef.current.forEach(conn => {
+      const childConnections = [
+        ...connectionsRef.current,
+        ...pendingApprovalsRef.current.map(request => request.connection)
+      ];
+      childConnections.forEach(conn => {
         if (conn && conn.open) {
           conn.send(message);
         }
@@ -183,11 +195,11 @@ export default function App() {
         }
         setConnectedPeersCount(connectionsRef.current.filter(c => c.open).length);
         conn.send({ type: 'SYNC_STATE', payload: { timers: timersRef.current } });
-        console.log(`[Cluster] Child node joined: ${conn.peer}`);
+        console.log(`[Cluster] Child node requested approval: ${conn.peer}`);
       });
 
       conn.on('data', (data) => {
-        if (data?.type === 'CHILD_ACTION') {
+        if (data?.type === 'CHILD_ACTION' && conn.open && connectionsRef.current.includes(conn)) {
           setTimers(prev => applyTimerAction(prev, data.payload));
         }
       });
@@ -198,7 +210,7 @@ export default function App() {
         connectionsRef.current = connectionsRef.current.filter(c => c !== conn);
         const remaining = connectionsRef.current.filter(c => c.open).length;
         setConnectedPeersCount(remaining);
-        if (remaining === 0 && roleRef.current === 'parent') {
+        if (remaining === 0 && pendingApprovalsRef.current.length === 0 && roleRef.current === 'parent') {
           setRole('standalone');
           setConnectionStatus('disconnected');
         }
@@ -243,12 +255,19 @@ export default function App() {
   // Join sequence for Child nodes
   const connectToParent = (forcedId) => {
     const target = forcedId || targetId;
+    targetIdRef.current = target;
     if (!peerRef.current || peerRef.current.destroyed || !isServerConnected) {
       console.warn('[Cluster] Cannot connect: signaling server is offline.');
       if (!peerRef.current || peerRef.current.destroyed) initPeer();
+      if (roleRef.current === 'child' && shouldReconnectRef.current) {
+        setConnectionStatus('reconnecting');
+        scheduleParentReconnect(target);
+      }
       return;
     }
     
+    roleRef.current = 'child';
+    setRole('child');
     setConnectionStatus('connecting');
     shouldReconnectRef.current = true; // Reset reconnection allowance
     
@@ -259,11 +278,14 @@ export default function App() {
       reliable: true,
       label: 'sync-stream'
     });
+    connectionsRef.current = [conn];
     
     conn.on('open', () => {
       console.log(`[Cluster] Successfully joined Parent node: ${target}`);
+      roleRef.current = 'child';
       setRole('child');
-      setConnectionStatus('connected');
+      setConnectionStatus('awaiting-approval');
+      lastSyncAtRef.current = Date.now();
       connectionsRef.current = [conn];
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
@@ -273,6 +295,7 @@ export default function App() {
 
     conn.on('data', (data) => {
       if (data.type === 'SYNC_STATE') {
+        lastSyncAtRef.current = Date.now();
         setTimers(data.payload.timers);
       } else if (data.type === 'CAPACITY_REACHED') {
         console.warn('[Cluster] Parent is at capacity. Retrying for an available slot...');
@@ -294,6 +317,7 @@ export default function App() {
           scheduleReconnect(target);
         } else {
           console.log('[Cluster] Connection terminated by user or parent. Auto-rejoin disabled.');
+          roleRef.current = 'standalone';
           setRole('standalone');
           setConnectionStatus('disconnected');
         }
@@ -306,6 +330,32 @@ export default function App() {
       handleChildDisconnect();
     });
   };
+
+  connectToParentRef.current = connectToParent;
+
+  const scheduleParentReconnect = (target) => {
+    if (roleRef.current !== 'child' || !shouldReconnectRef.current) return;
+    if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+    reconnectTimeoutRef.current = setTimeout(() => {
+      reconnectTimeoutRef.current = null;
+      connectToParentRef.current(target);
+    }, RECONNECT_INTERVAL);
+  };
+
+  useEffect(() => {
+    if (role !== 'child' || !['connected', 'awaiting-approval'].includes(connectionStatus)) return;
+
+    const watchdog = setInterval(() => {
+      if (Date.now() - lastSyncAtRef.current <= 1500) return;
+
+      console.warn('[Cluster] Parent state is stale. Resuming local countdown and reconnecting...');
+      setConnectionStatus('reconnecting');
+      connectionsRef.current.forEach(conn => conn.close());
+      scheduleParentReconnect(targetIdRef.current);
+    }, 250);
+
+    return () => clearInterval(watchdog);
+  }, [role, connectionStatus]);
 
   const disconnectAll = () => {
     console.log('[Cluster] Terminating all network connections.');
@@ -322,13 +372,45 @@ export default function App() {
           conn.send({ type: 'DISCONNECT_NOTICE' });
         }
       });
+      pendingApprovalsRef.current.forEach(request => {
+        if (request.connection.open) {
+          request.connection.send({ type: 'APPROVAL_DENIED' });
+          request.connection.close();
+        }
+      });
     }
 
     connectionsRef.current.forEach(c => c.close());
     connectionsRef.current = [];
+    pendingApprovalsRef.current = [];
+    setPendingApprovals([]);
+    roleRef.current = 'standalone';
     setRole('standalone');
     setConnectionStatus('disconnected');
     setConnectedPeersCount(0);
+  };
+
+  const approveChild = (conn) => {
+    const request = pendingApprovalsRef.current.find(item => item.connection === conn);
+    if (!request || !conn.open || connectionsRef.current.includes(conn)) return;
+
+    removePendingApproval(conn);
+    connectionsRef.current.push(conn);
+    setConnectedPeersCount(connectionsRef.current.filter(connection => connection.open).length);
+    conn.send({ type: 'APPROVAL_GRANTED' });
+    conn.send({ type: 'SYNC_STATE', payload: { timers: timersRef.current } });
+    console.log(`[Cluster] Child node approved: ${conn.peer}`);
+  };
+
+  const rejectChild = (conn) => {
+    const request = pendingApprovalsRef.current.find(item => item.connection === conn);
+    if (!request) return;
+
+    removePendingApproval(conn);
+    if (conn.open) {
+      conn.send({ type: 'APPROVAL_DENIED' });
+      conn.close();
+    }
   };
 
   const dispatchTimerAction = (action) => {
@@ -457,13 +539,31 @@ export default function App() {
             ` : html`
               <div className="flex items-center gap-6">
                 <div className="flex flex-col items-end">
-                   <span className="text-sm font-black text-indigo-500 uppercase tracking-widest">${role === 'child' ? 'Child Node Synced' : 'Cluster Authority (Parent)'}</span>
+                   <span className="text-sm font-black text-indigo-500 uppercase tracking-widest">${role === 'child' ? connectionStatus === 'connected' ? 'Child Node Synced' : connectionStatus === 'awaiting-approval' ? 'Approval Pending' : 'Connecting to Parent' : 'Cluster Authority (Parent)'}</span>
+                   ${role === 'child' && connectionStatus === 'awaiting-approval' && html`<span className="text-[10px] text-amber-500 font-bold">Waiting for parent approval...</span>`}
                    ${role === 'child' && connectionStatus === 'reconnecting' && html`<span className="text-[10px] text-amber-500 font-bold animate-pulse">Awaiting Parent Reconnection...</span>`}
                 </div>
                 <button onClick=${disconnectAll} className="px-4 py-2 bg-rose-500/10 text-rose-500 rounded-xl font-bold text-xs hover:bg-rose-500 hover:text-white transition-all">Terminate Sync</button>
               </div>
             `}
           </div>
+          ${role === 'parent' && pendingApprovals.length > 0 && html`
+            <section className="mt-6 border-t border-slate-200 dark:border-slate-700 pt-5" aria-label="Child approval requests">
+              <h2 className="text-sm font-black uppercase tracking-wider text-amber-600">Child approval required</h2>
+              <p className="mt-1 text-xs text-slate-500">Only approve a node you have verified in person.</p>
+              <div className="mt-3 grid gap-3">
+                ${pendingApprovals.map(request => html`
+                  <div key=${request.peer} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 p-3">
+                    <span className="font-mono text-sm">Node ID: ${request.peer}</span>
+                    <div className="flex gap-2">
+                      <button disabled=${!request.connection.open} onClick=${() => approveChild(request.connection)} className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">Approve</button>
+                      <button onClick=${() => rejectChild(request.connection)} className="rounded-lg bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-600">Reject</button>
+                    </div>
+                  </div>
+                `)}
+              </div>
+            </section>
+          `}
         </div>
       </footer>
     </div>
